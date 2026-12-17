@@ -17,6 +17,9 @@ backend/dist/
 .env.production
 backend/.env
 deployment/production.env
+# Any copy/backup of the secrets file (production.env.bak-*, .orig, …); keep the template tracked
+deployment/production.env*
+!deployment/production.env.template
 docker-compose.certs.yml
 
 # Logs
