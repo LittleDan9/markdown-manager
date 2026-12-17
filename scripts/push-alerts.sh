@@ -27,7 +27,9 @@ source "$SCRIPT_DIR/colors.sh"
 
 ALERTS_DIR="${PROJECT_DIR}/deployment/alerts"
 PLATFORM_ENV="/opt/platform-manager/deployment/production.env"
-GRAFANA_URL="http://grafana:3000"
+# Grafana via Traefik on the host: the container name "grafana" only resolves inside Docker networks.
+GRAFANA_URL="${GRAFANA_URL:-http://127.0.0.1:8080}"
+GRAFANA_HOST="${GRAFANA_HOST:-grafana.littledan.com}"
 FOLDER_UID="mm-alerts"
 FOLDER_TITLE="Markdown Manager"
 DRY_RUN=false
@@ -58,23 +60,24 @@ if [[ -z "$GRAFANA_SERVICE_ACCOUNT_TOKEN" ]]; then
 fi
 
 AUTH_HEADER="Authorization: Bearer ${GRAFANA_SERVICE_ACCOUNT_TOKEN}"
+HOST_HEADER="Host: ${GRAFANA_HOST}"
 
 # ── Verify Grafana is reachable ──────────────────────────────────────────────
 
-if ! curl -sf -H "$AUTH_HEADER" "${GRAFANA_URL}/api/health" >/dev/null 2>&1; then
+if ! curl -sf -H "$AUTH_HEADER" -H "$HOST_HEADER" "${GRAFANA_URL}/api/health" >/dev/null 2>&1; then
   echo "${YELLOW}Grafana not reachable at ${GRAFANA_URL} — skipping alert push.${NC}"
   exit 0
 fi
 
 # ── Ensure alert folder exists ───────────────────────────────────────────────
 
-FOLDER_RESPONSE=$(curl -sf -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+FOLDER_RESPONSE=$(curl -sf -H "$AUTH_HEADER" -H "$HOST_HEADER" -H "Content-Type: application/json" \
   "${GRAFANA_URL}/api/folders/${FOLDER_UID}" 2>/dev/null || echo "")
 
 if [[ -z "$FOLDER_RESPONSE" ]] || echo "$FOLDER_RESPONSE" | grep -q '"status":"not-found"'; then
   echo "${BLUE}Creating alert folder: ${FOLDER_TITLE}${NC}"
   if ! $DRY_RUN; then
-    curl -sf -X POST -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    curl -sf -X POST -H "$AUTH_HEADER" -H "$HOST_HEADER" -H "Content-Type: application/json" \
       -d "{\"uid\": \"${FOLDER_UID}\", \"title\": \"${FOLDER_TITLE}\"}" \
       "${GRAFANA_URL}/api/folders" >/dev/null
   fi
@@ -106,33 +109,40 @@ for alert_file in "${ALERT_FILES[@]}"; do
     continue
   fi
 
+  # Grafana 13 rejects rules without these fields ("unknown Error state option"); default them.
+  # noDataState OK: most rules count bad events, so "no matching logs" means healthy. Rules that
+  # detect a service going silent must set "noDataState": "Alerting" explicitly in their JSON.
+  payload=$(mktemp)
+  jq '.execErrState //= "Error" | .noDataState //= "OK"' "$alert_file" > "$payload"
+
   # Check if rule exists
-  existing=$(curl -sf -H "$AUTH_HEADER" \
+  existing=$(curl -sf -H "$AUTH_HEADER" -H "$HOST_HEADER" \
     "${GRAFANA_URL}/api/v1/provisioning/alert-rules/${uid}" 2>/dev/null || echo "")
 
   if [[ -n "$existing" ]] && ! echo "$existing" | grep -q '"status"'; then
     # Update existing rule
-    http_code=$(curl -sf -o /dev/null -w "%{http_code}" -X PUT \
-      -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    http_code=$(curl -s -o "$payload.out" -w "%{http_code}" -X PUT \
+      -H "$AUTH_HEADER" -H "$HOST_HEADER" -H "Content-Type: application/json" \
       -H "X-Disable-Provenance: true" \
-      -d @"$alert_file" \
+      -d @"$payload" \
       "${GRAFANA_URL}/api/v1/provisioning/alert-rules/${uid}")
   else
     # Create new rule
-    http_code=$(curl -sf -o /dev/null -w "%{http_code}" -X POST \
-      -H "$AUTH_HEADER" -H "Content-Type: application/json" \
+    http_code=$(curl -s -o "$payload.out" -w "%{http_code}" -X POST \
+      -H "$AUTH_HEADER" -H "$HOST_HEADER" -H "Content-Type: application/json" \
       -H "X-Disable-Provenance: true" \
-      -d @"$alert_file" \
+      -d @"$payload" \
       "${GRAFANA_URL}/api/v1/provisioning/alert-rules")
   fi
 
   if [[ "$http_code" =~ ^2 ]]; then
     echo "${GREEN}  ✓ ${title}${NC}"
-    ((SUCCESS++))
+    SUCCESS=$((SUCCESS + 1))  # ((x++)) returns 1 when x is 0, which aborts under set -e
   else
-    echo "${RED}  ✗ ${title} (HTTP ${http_code})${NC}"
-    ((FAILED++))
+    echo "${RED}  ✗ ${title} (HTTP ${http_code}): $(head -c 300 "$payload.out")${NC}"
+    FAILED=$((FAILED + 1))
   fi
+  rm -f "$payload" "$payload.out"
 done
 
 # ── Summary ──────────────────────────────────────────────────────────────────

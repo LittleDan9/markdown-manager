@@ -3,13 +3,16 @@
   "title": "MM Spell-Check Service Down",
   "ruleGroup": "MM - Services",
   "folderUID": "mm-alerts",
-  "noDataState": "OK",
+  "noDataState": "Alerting",
   "condition": "C",
   "for": "10m",
   "data": [
     {
       "refId": "A",
-      "relativeTimeRange": { "from": 900, "to": 0 },
+      "relativeTimeRange": {
+        "from": 900,
+        "to": 0
+      },
       "datasourceUid": "loki",
       "model": {
         "expr": "count_over_time({app=\"mm\", service=\"spell-check\"} [15m])",
@@ -18,24 +21,40 @@
     },
     {
       "refId": "B",
-      "relativeTimeRange": { "from": 0, "to": 0 },
+      "relativeTimeRange": {
+        "from": 0,
+        "to": 0
+      },
       "datasourceUid": "__expr__",
       "model": {
         "type": "reduce",
         "expression": "A",
         "reducer": "last",
-        "settings": { "mode": "replaceNN", "replaceWithValue": 0 }
+        "settings": {
+          "mode": "replaceNN",
+          "replaceWithValue": 0
+        }
       }
     },
     {
       "refId": "C",
-      "relativeTimeRange": { "from": 0, "to": 0 },
+      "relativeTimeRange": {
+        "from": 0,
+        "to": 0
+      },
       "datasourceUid": "__expr__",
       "model": {
         "type": "threshold",
         "expression": "B",
         "conditions": [
-          { "evaluator": { "type": "lt", "params": [1] } }
+          {
+            "evaluator": {
+              "type": "lt",
+              "params": [
+                1
+              ]
+            }
+          }
         ]
       }
     }
@@ -46,6 +65,6 @@
     "service": "spell-check"
   },
   "annotations": {
-    "summary": "MM spell-check service has produced no logs for >15 minutes — spell checking unavailable."
+    "summary": "MM spell-check service has produced no logs for >15 minutes \u2014 spell checking unavailable."
   }
 }
